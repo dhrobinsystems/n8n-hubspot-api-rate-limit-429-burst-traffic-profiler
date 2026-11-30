@@ -38,6 +38,8 @@ High-volume RevOps and GTM automation stacks often hit HubSpot API throttling no
 
 ## Architecture & Node Breakdown
 
+![Workflow Overview](./assets/workflow-overview.png)
+
 ### ASCII Flow Diagram
 
 ```text
