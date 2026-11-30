@@ -1,0 +1,710 @@
+{
+  "name": "n8n-hubspot-api-rate-limit-429-burst-traffic-profiler",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 */6 * * *"
+            }
+          ]
+        }
+      },
+      "id": "node-schedule-trigger",
+      "name": "Schedule Trigger (Every 6h)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -1280,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "hubspot-429-profiler-run",
+        "authentication": "headerAuth",
+        "options": {
+          "responseMode": "lastNode"
+        }
+      },
+      "id": "node-webhook-trigger",
+      "name": "Webhook Trigger (On-Demand Run)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -1280,
+        440
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "YOUR_WEBHOOK_AUTH_CREDENTIAL_ID",
+          "name": "YOUR_WEBHOOK_AUTH_CREDENTIAL"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "content": "## 1. Triggers & Configuration Gate\nRuns every 6 hours by default or on-demand via authenticated webhook. Enforces safe defaults (`DRY_RUN=true`, `TEST_MODE=false`) so live Slack/webhook alerts or external state writes never fire unintentionally.",
+        "height": 220,
+        "width": 520,
+        "color": 4
+      },
+      "id": "sticky-config-gate",
+      "name": "Sticky: Triggers & Config",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -1340,
+        -20
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "cfg-dry-run",
+              "name": "dryRun",
+              "value": "={{ ($json.body?.dryRun ?? $json.dryRun ?? $env.PROFILER_DRY_RUN ?? 'true').toString().toLowerCase() === 'true' }}",
+              "type": "boolean"
+            },
+            {
+              "id": "cfg-test-mode",
+              "name": "testMode",
+              "value": "={{ ($json.body?.testMode ?? $json.testMode ?? $env.PROFILER_TEST_MODE ?? 'false').toString().toLowerCase() === 'true' }}",
+              "type": "boolean"
+            },
+            {
+              "id": "cfg-lookback-hours",
+              "name": "lookbackHours",
+              "value": "={{ Number($json.body?.lookbackHours ?? $json.lookbackHours ?? $env.PROFILER_LOOKBACK_HOURS ?? 24) }}",
+              "type": "number"
+            },
+            {
+              "id": "cfg-burst-window-sec",
+              "name": "burstWindowSeconds",
+              "value": "={{ Number($json.body?.burstWindowSeconds ?? $json.burstWindowSeconds ?? $env.PROFILER_BURST_WINDOW_SECONDS ?? 10) }}",
+              "type": "number"
+            },
+            {
+              "id": "cfg-burst-threshold",
+              "name": "burst429Threshold",
+              "value": "={{ Number($json.body?.burst429Threshold ?? $json.burst429Threshold ?? $env.PROFILER_BURST_429_THRESHOLD ?? 3) }}",
+              "type": "number"
+            },
+            {
+              "id": "cfg-daily-429-warn",
+              "name": "daily429WarnThreshold",
+              "value": "={{ Number($json.body?.daily429WarnThreshold ?? $json.daily429WarnThreshold ?? $env.PROFILER_DAILY_429_WARN_THRESHOLD ?? 15) }}",
+              "type": "number"
+            },
+            {
+              "id": "cfg-daily-quota-warn-pct",
+              "name": "dailyQuotaWarnPct",
+              "value": "={{ Number($json.body?.dailyQuotaWarnPct ?? $json.dailyQuotaWarnPct ?? $env.PROFILER_DAILY_QUOTA_WARN_PCT ?? 75) }}",
+              "type": "number"
+            },
+            {
+              "id": "cfg-target-batch-size",
+              "name": "targetBatchSize",
+              "value": "={{ Number($json.body?.targetBatchSize ?? $json.targetBatchSize ?? $env.PROFILER_TARGET_BATCH_SIZE ?? 25) }}",
+              "type": "number"
+            },
+            {
+              "id": "cfg-test-prefix",
+              "name": "testPrefix",
+              "value": "={{ $env.PROFILER_TEST_PREFIX || 'zzz_TEST_' }}",
+              "type": "string"
+            },
+            {
+              "id": "cfg-n8n-base-url",
+              "name": "n8nBaseUrl",
+              "value": "={{ ($env.N8N_API_BASE_URL || 'https://your-n8n-instance.example/api/v1').replace(/\\/+$/, '') }}",
+              "type": "string"
+            },
+            {
+              "id": "cfg-hs-base-url",
+              "name": "hubspotBaseUrl",
+              "value": "={{ ($env.HUBSPOT_API_BASE_URL || 'https://api.hubapi.com').replace(/\\/+$/, '') }}",
+              "type": "string"
+            },
+            {
+              "id": "cfg-slack-webhook",
+              "name": "slackWebhookUrl",
+              "value": "={{ $env.PROFILER_SLACK_WEBHOOK_URL || '' }}",
+              "type": "string"
+            },
+            {
+              "id": "cfg-max-exec-fetch",
+              "name": "maxExecutionsFetch",
+              "value": "={{ Number($env.PROFILER_MAX_EXECUTIONS_FETCH ?? 200) }}",
+              "type": "number"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "node-normalize-config",
+      "name": "Normalize Runtime Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        -1000,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "cond-lookback-positive",
+              "leftValue": "={{ $json.lookbackHours }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            },
+            {
+              "id": "cond-burst-window-positive",
+              "leftValue": "={{ $json.burstWindowSeconds }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "node-validate-config",
+      "name": "Validate Config & Thresholds",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -760,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const cfg = $input.first().json;\nreturn [{\n  json: {\n    status: 'invalid_config',\n    errorMessage: 'Invalid profiler configuration: lookbackHours and burstWindowSeconds must be > 0.',\n    configSnapshot: {\n      lookbackHours: cfg.lookbackHours,\n      burstWindowSeconds: cfg.burstWindowSeconds,\n      dryRun: cfg.dryRun,\n      testMode: cfg.testMode\n    },\n    evaluatedAt: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "node-config-error-payload",
+      "name": "Format Invalid Config Error",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -520,
+        540
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## 2. Telemetry & Execution Log Ingestion\nFetches n8n execution logs via the n8n REST API and probes HubSpot Private App API quota/rate telemetry with safe `continueErrorOutput` branches so partial outages never crash the profiler.",
+        "height": 240,
+        "width": 540,
+        "color": 5
+      },
+      "id": "sticky-ingestion",
+      "name": "Sticky: Log & Telemetry Ingestion",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -560,
+        -40
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.n8nBaseUrl + '/executions' }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "includeData",
+              "value": "true"
+            },
+            {
+              "name": "limit",
+              "value": "={{ String($json.maxExecutionsFetch) }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "node-fetch-n8n-executions",
+      "name": "Fetch n8n Execution Logs",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -480,
+        180
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "YOUR_N8N_API_CREDENTIAL_ID",
+          "name": "YOUR_N8N_API_CREDENTIAL"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const errItem = $input.first().json;\nconst cfg = $('Validate Config & Thresholds').first().json;\nreturn [{\n  json: {\n    source: 'n8n_executions',\n    fetchStatus: 'degraded_error',\n    errorDetail: errItem.error?.message || errItem.message || 'Failed to fetch n8n executions',\n    executions: [],\n    config: cfg\n  }\n}];"
+      },
+      "id": "node-n8n-fetch-fallback",
+      "name": "Handle n8n Fetch Error",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -240,
+        290
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const raw = $input.first().json;\nconst cfg = $('Validate Config & Thresholds').first().json;\nconst list = Array.isArray(raw.data) ? raw.data : (Array.isArray(raw) ? raw : []);\nreturn [{\n  json: {\n    source: 'n8n_executions',\n    fetchStatus: 'ok',\n    errorDetail: null,\n    executions: list,\n    config: cfg\n  }\n}];"
+      },
+      "id": "node-normalize-n8n-executions",
+      "name": "Normalize n8n Execution Batch",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -240,
+        120
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $('Validate Config & Thresholds').first().json.hubspotBaseUrl + '/crm/v3/objects/contacts' }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "limit",
+              "value": "1"
+            }
+          ]
+        },
+        "options": {
+          "fullResponse": true,
+          "timeout": 15000
+        }
+      },
+      "id": "node-probe-hubspot-quota",
+      "name": "Probe HubSpot Rate Headers",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -480,
+        400
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "YOUR_HUBSPOT_PRIVATE_APP_CREDENTIAL_ID",
+          "name": "YOUR_HUBSPOT_PRIVATE_APP_CREDENTIAL"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const errItem = $input.first().json;\nconst statusCode = errItem.error?.httpCode || errItem.statusCode || null;\nreturn [{\n  json: {\n    source: 'hubspot_quota_probe',\n    fetchStatus: Number(statusCode) === 429 ? 'rate_limited_429' : 'degraded_error',\n    httpStatus: statusCode ? Number(statusCode) : null,\n    errorDetail: errItem.error?.message || errItem.message || 'HubSpot quota probe failed',\n    headers: errItem.error?.response?.headers || {}\n  }\n}];"
+      },
+      "id": "node-hs-probe-fallback",
+      "name": "Handle HubSpot Probe Error",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -240,
+        490
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const res = $input.first().json;\nreturn [{\n  json: {\n    source: 'hubspot_quota_probe',\n    fetchStatus: 'ok',\n    httpStatus: res.statusCode || 200,\n    errorDetail: null,\n    headers: res.headers || {}\n  }\n}];"
+      },
+      "id": "node-normalize-hs-headers",
+      "name": "Normalize HubSpot Headers",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -240,
+        380
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "combine",
+        "combineBy": "combineAll",
+        "options": {}
+      },
+      "id": "node-merge-telemetry",
+      "name": "Merge Telemetry Streams",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        40,
+        280
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## 3. Burst, Daily 429 & Staggering Engine\nExtracts HTTP 429 / rate-limit events from n8n execution payloads and HubSpot headers, detects sliding-window burst spikes, ranks offender workflows/integrations, and computes safe batching windows + cron stagger schedules.",
+        "height": 230,
+        "width": 520,
+        "color": 6
+      },
+      "id": "sticky-analysis-engine",
+      "name": "Sticky: 429 Profiler & Recommendations",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        140,
+        -20
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all().map((i) => i.json);\nconst n8nStream = items.find((i) => i.source === 'n8n_executions') || { executions: [], fetchStatus: 'missing', errorDetail: null };\nconst hsStream = items.find((i) => i.source === 'hubspot_quota_probe') || { headers: {}, fetchStatus: 'missing', errorDetail: null };\nconst cfg = n8nStream.config || $('Validate Config & Thresholds').first().json;\n\nconst nowMs = Date.now();\nconst lookbackMs = (cfg.lookbackHours || 24) * 3600 * 1000;\nconst cutoffMs = nowMs - lookbackMs;\nconst burstWindowMs = (cfg.burstWindowSeconds || 10) * 1000;\nconst burstThreshold = cfg.burst429Threshold || 3;\nconst dailyWarnThreshold = cfg.daily429WarnThreshold || 15;\nconst quotaWarnPct = cfg.dailyQuotaWarnPct || 75;\nconst targetBatchSize = cfg.targetBatchSize || 25;\n\nconst headers = Object.fromEntries(\n  Object.entries(hsStream.headers || {}).map(([k, v]) => [String(k).toLowerCase(), v])\n);\n\nconst dailyLimit = Number(headers['x-hubspot-ratelimit-daily'] ?? headers['x-hubspot-ratelimit-daily-remaining'] ?? 0) || null;\nconst dailyRemaining = headers['x-hubspot-ratelimit-daily-remaining'] !== undefined\n  ? Number(headers['x-hubspot-ratelimit-daily-remaining'])\n  : null;\nconst minutelyRemaining = headers['x-hubspot-ratelimit-remaining'] !== undefined\n  ? Number(headers['x-hubspot-ratelimit-remaining'])\n  : null;\nconst concurrencyLimit = headers['x-hubspot-ratelimit-max'] !== undefined\n  ? Number(headers['x-hubspot-ratelimit-max'])\n  : 10;\n\nlet dailyQuotaUsedPct = null;\nif (dailyLimit && dailyLimit > 0 && dailyRemaining !== null && !Number.isNaN(dailyRemaining)) {\n  dailyQuotaUsedPct = Number((((dailyLimit - dailyRemaining) / dailyLimit) * 100).toFixed(1));\n}\n\nconst events = [];\nconst executions = Array.isArray(n8nStream.executions) ? n8nStream.executions : [];\n\nfunction scanObjectFor429(obj, execMeta, pathHint) {\n  if (!obj || typeof obj !== 'object') return;\n  const serialized = JSON.stringify(obj);\n  const mentions429 =\n    /\\b429\\b/.test(serialized) ||\n    /rate.?limit/i.test(serialized) ||\n    /too many requests/i.test(serialized) ||\n    /THROTTLED/i.test(serialized);\n  if (!mentions429) return;\n\n  const tsRaw = execMeta.stoppedAt || execMeta.startedAt || new Date().toISOString();\n  const tsMs = Date.parse(tsRaw) || nowMs;\n  if (tsMs < cutoffMs) return;\n\n  const endpointMatch = serialized.match(/https?:\\/\\/api\\.hubapi\\.com(\\/[^\"'\\s\\\\]+)/i);\n  const endpoint = endpointMatch ? endpointMatch[1].split('?')[0] : '/crm/v3/unknown';\n\n  events.push({\n    timestamp: new Date(tsMs).toISOString(),\n    tsMs,\n    executionId: String(execMeta.id || 'unknown'),\n    workflowId: String(execMeta.workflowId || 'workflow_unmapped'),\n    workflowName: String(execMeta.workflowData?.name || execMeta.workflowName || execMeta.workflowId || 'Unlabeled Workflow'),\n    nodeName: pathHint || 'HubSpot API Node',\n    endpoint,\n    httpStatus: 429\n  });\n}\n\nfor (const exec of executions) {\n  const tsRaw = exec.stoppedAt || exec.startedAt;\n  const tsMs = tsRaw ? Date.parse(tsRaw) : nowMs;\n  if (tsMs < cutoffMs) continue;\n\n  const runData = exec.data?.resultData?.runData;\n  if (runData && typeof runData === 'object') {\n    let foundInNode = false;\n    for (const [nodeName, nodeRuns] of Object.entries(runData)) {\n      if (!Array.isArray(nodeRuns)) continue;\n      for (const nr of nodeRuns) {\n        const errText = JSON.stringify(nr?.error || '');\n        if (/\\b429\\b|rate.?limit|too many requests/i.test(errText)) {\n          foundInNode = true;\n          const epMatch = errText.match(/https?:\\/\\/api\\.hubapi\\.com(\\/[^\"'\\s\\\\]+)/i);\n          events.push({\n            timestamp: new Date(nr?.startTime || tsMs).toISOString(),\n            tsMs: Number(nr?.startTime) || tsMs,\n            executionId: String(exec.id || 'unknown'),\n            workflowId: String(exec.workflowId || 'workflow_unmapped'),\n            workflowName: String(exec.workflowData?.name || exec.workflowName || exec.workflowId || 'Unlabeled Workflow'),\n            nodeName,\n            endpoint: epMatch ? epMatch[1].split('?')[0] : '/crm/v3/objects',\n            httpStatus: 429\n          });\n        }\n      }\n    }\n    if (!foundInNode && exec.status === 'error') {\n      scanObjectFor429(exec.data?.resultData?.error, exec, 'Execution Error');\n    }\n  } else if (exec.status === 'error') {\n    scanObjectFor429(exec, exec, 'Execution Payload');\n  }\n}\n\nif (hsStream.fetchStatus === 'rate_limited_429') {\n  events.push({\n    timestamp: new Date(nowMs).toISOString(),\n    tsMs: nowMs,\n    executionId: 'live_probe',\n    workflowId: 'profiler_quota_probe',\n    workflowName: 'Rate Limit Profiler Probe',\n    nodeName: 'Probe HubSpot Rate Headers',\n    endpoint: '/crm/v3/objects/contacts',\n    httpStatus: 429\n  });\n}\n\nevents.sort((a, b) => a.tsMs - b.tsMs);\n\nconst grouped = new Map();\nfor (const ev of events) {\n  const key = `${ev.workflowId}::${ev.endpoint}`;\n  if (!grouped.has(key)) {\n    grouped.set(key, {\n      workflowId: ev.workflowId,\n      workflowName: ev.workflowName,\n      endpoint: ev.endpoint,\n      nodes: new Set(),\n      total429Count: 0,\n      eventTimestamps: [],\n      maxBurstCount: 0,\n      peakBurstWindowStart: null,\n      peakBurstWindowEnd: null\n    });\n  }\n  const g = grouped.get(key);\n  g.total429Count += 1;\n  g.nodes.add(ev.nodeName);\n  g.eventTimestamps.push(ev.tsMs);\n}\n\nconst offenders = [];\nlet idx = 0;\nfor (const g of grouped.values()) {\n  const arr = g.eventTimestamps;\n  let left = 0;\n  for (let right = 0; right < arr.length; right++) {\n    while (arr[right] - arr[left] > burstWindowMs) {\n      left += 1;\n    }\n    const windowCount = right - left + 1;\n    if (windowCount > g.maxBurstCount) {\n      g.maxBurstCount = windowCount;\n      g.peakBurstWindowStart = new Date(arr[left]).toISOString();\n      g.peakBurstWindowEnd = new Date(arr[right]).toISOString();\n    }\n  }\n\n  const isBurstSpike = g.maxBurstCount >= burstThreshold;\n  const isDailySpike = g.total429Count >= dailyWarnThreshold;\n  const severity = isBurstSpike && isDailySpike\n    ? 'critical'\n    : (isBurstSpike || isDailySpike ? 'high' : 'moderate');\n\n  // Stagger every offender onto offset hourly/half-hourly minutes so burst windows do not collide\n  const staggerMinute = (idx * 7) % 60;\n  const staggerHourInterval = g.total429Count >= 10 ? 2 : 1;\n  const recommendedCron = `${staggerMinute} */${staggerHourInterval} * * *`;\n  const recommendedDelayMs = isBurstSpike ? 1200 : 500;\n\n  offenders.push({\n    rank: idx + 1,\n    workflowId: g.workflowId,\n    workflowName: g.workflowName,\n    endpoint: g.endpoint,\n    affectedNodes: Array.from(g.nodes),\n    total429Count: g.total429Count,\n    maxBurst429InWindow: g.maxBurstCount,\n    burstWindowSeconds: cfg.burstWindowSeconds,\n    peakBurstWindow: g.peakBurstWindowStart\n      ? `${g.peakBurstWindowStart} -> ${g.peakBurstWindowEnd}`\n      : 'N/A',\n    severity,\n    recommendation: {\n      useBatchEndpoint: /\\/objects\\/(contacts|companies|deals|tickets)/.test(g.endpoint),\n      recommendedBatchSize: targetBatchSize,\n      interBatchDelayMs: recommendedDelayMs,\n      maxConcurrency: Math.max(1, Math.min(4, Math.floor(concurrencyLimit / 2))),\n      recommendedCron,\n      rationale: isBurstSpike\n        ? `Detected ${g.maxBurstCount}x 429s within ${cfg.burstWindowSeconds}s; switch to batch API (${targetBatchSize}/call), add ${recommendedDelayMs}ms pacing, and stagger cron to minute ${staggerMinute}.`\n        : `Detected ${g.total429Count}x 429s over ${cfg.lookbackHours}h; chunk payloads into batches of ${targetBatchSize} and stagger schedule to cron \\`${recommendedCron}\\`.`\n    }\n  });\n  idx += 1;\n}\n\noffenders.sort((a, b) => (b.maxBurst429InWindow - a.maxBurst429InWindow) || (b.total429Count - a.total429Count));\noffenders.forEach((o, i) => { o.rank = i + 1; });\n\nconst total429Events = events.length;\nconst burstSpikeCount = offenders.filter((o) => o.maxBurst429InWindow >= burstThreshold).length;\nconst quotaRiskTriggered = dailyQuotaUsedPct !== null && dailyQuotaUsedPct >= quotaWarnPct;\nconst alertRequired =\n  total429Events >= dailyWarnThreshold ||\n  burstSpikeCount > 0 ||\n  quotaRiskTriggered ||\n  hsStream.fetchStatus === 'rate_limited_429';\n\nconst runId = `run_${new Date(nowMs).toISOString().replace(/[:.]/g, '-')}`;\n\nreturn [{\n  json: {\n    runId,\n    evaluatedAt: new Date(nowMs).toISOString(),\n    safeMode: {\n      dryRun: cfg.dryRun,\n      testMode: cfg.testMode,\n      testPrefix: cfg.testPrefix,\n      liveAlertsDispatched: false\n    },\n    telemetryHealth: {\n      n8nExecutionsStatus: n8nStream.fetchStatus,\n      n8nExecutionsError: n8nStream.errorDetail,\n      executionsScanned: executions.length,\n      hubspotQuotaProbeStatus: hsStream.fetchStatus,\n      hubspotQuotaProbeError: hsStream.errorDetail\n    },\n    quotaSummary: {\n      dailyLimit,\n      dailyRemaining,\n      dailyQuotaUsedPct,\n      minutelyRemaining,\n      concurrencyLimit,\n      quotaRiskTriggered\n    },\n    summary: {\n      lookbackHours: cfg.lookbackHours,\n      total429Events,\n      uniqueOffenderStreams: offenders.length,\n      burstSpikeStreams: burstSpikeCount,\n      alertRequired\n    },\n    offenders,\n    sampleEvents: events.slice(-25),\n    slackWebhookUrl: cfg.slackWebhookUrl\n  }\n}];"
+      },
+      "id": "node-profile-429-spikes",
+      "name": "Profile 429 Bursts & Staggering",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        260,
+        280
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "cond-alert-required",
+              "leftValue": "={{ $json.summary.alertRequired }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            },
+            {
+              "id": "cond-not-dry-run",
+              "leftValue": "={{ $json.safeMode.dryRun }}",
+              "rightValue": false,
+              "operator": {
+                "type": "boolean",
+                "operation": "false"
+              }
+            },
+            {
+              "id": "cond-slack-url-present",
+              "leftValue": "={{ $json.slackWebhookUrl }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "node-gate-live-alert",
+      "name": "Gate Live Alert Dispatch",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        520,
+        280
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## 4. Safe Dispatch Gate & Final Output\nWhen `dryRun=false`, `alertRequired=true`, and a Slack webhook URL is configured, sends a concise summary alert. Otherwise skips external side effects cleanly and emits the full JSON profiler report.",
+        "height": 220,
+        "width": 520,
+        "color": 4
+      },
+      "id": "sticky-output-gate",
+      "name": "Sticky: Dispatch Gate & Output",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        480,
+        -20
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.slackWebhookUrl }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ text: `[HubSpot 429 Profiler] Run ${$json.runId} | 429s: ${$json.summary.total429Events} | Burst Streams: ${$json.summary.burstSpikeStreams} | Top Offender: ${$json.offenders[0]?.workflowName || 'None'} (${$json.offenders[0]?.recommendedCron || 'N/A'})` }) }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "node-send-slack-alert",
+      "name": "Send Slack Spike Alert",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        780,
+        180
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const payload = $('Gate Live Alert Dispatch').first().json;\nconst slackResult = $input.first()?.json || {};\nconst dispatched = Boolean(slackResult && !slackResult.error && Object.keys(slackResult).length > 0);\nconst { slackWebhookUrl, ...cleanReport } = payload;\nreturn [{\n  json: {\n    ...cleanReport,\n    safeMode: {\n      ...cleanReport.safeMode,\n      liveAlertsDispatched: dispatched\n    },\n    alertDispatchStatus: dispatched ? 'sent' : 'skipped_or_failed'\n  }\n}];"
+      },
+      "id": "node-finalize-report",
+      "name": "Finalize Profiler Report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1020,
+        280
+      ]
+    }
+  ],
+  "connections": {
+    "Schedule Trigger (Every 6h)": {
+      "main": [
+        [
+          {
+            "node": "Normalize Runtime Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook Trigger (On-Demand Run)": {
+      "main": [
+        [
+          {
+            "node": "Normalize Runtime Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Runtime Config": {
+      "main": [
+        [
+          {
+            "node": "Validate Config & Thresholds",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Config & Thresholds": {
+      "main": [
+        [
+          {
+            "node": "Fetch n8n Execution Logs",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Probe HubSpot Rate Headers",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Format Invalid Config Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch n8n Execution Logs": {
+      "main": [
+        [
+          {
+            "node": "Normalize n8n Execution Batch",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Handle n8n Fetch Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Handle n8n Fetch Error": {
+      "main": [
+        [
+          {
+            "node": "Merge Telemetry Streams",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize n8n Execution Batch": {
+      "main": [
+        [
+          {
+            "node": "Merge Telemetry Streams",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Probe HubSpot Rate Headers": {
+      "main": [
+        [
+          {
+            "node": "Normalize HubSpot Headers",
+            "type": "main",
+            "index": 1
+          }
+        ],
+        [
+          {
+            "node": "Handle HubSpot Probe Error",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Handle HubSpot Probe Error": {
+      "main": [
+        [
+          {
+            "node": "Merge Telemetry Streams",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Normalize HubSpot Headers": {
+      "main": [
+        [
+          {
+            "node": "Merge Telemetry Streams",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Merge Telemetry Streams": {
+      "main": [
+        [
+          {
+            "node": "Profile 429 Bursts & Staggering",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Profile 429 Bursts & Staggering": {
+      "main": [
+        [
+          {
+            "node": "Gate Live Alert Dispatch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gate Live Alert Dispatch": {
+      "main": [
+        [
+          {
+            "node": "Send Slack Spike Alert",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Finalize Profiler Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Slack Spike Alert": {
+      "main": [
+        [
+          {
+            "node": "Finalize Profiler Report",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Finalize Profiler Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "saveExecutionProgress": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "staticData": null,
+  "pinData": {},
+  "versionId": "1.0.0",
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "instanceId": "YOUR_N8N_INSTANCE_ID"
+  }
+}
